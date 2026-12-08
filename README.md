@@ -290,7 +290,7 @@ The server exposes 34 MCP tools.
 | `paraview_scene_get_info` | Return session information, including source count and active view type. |
 | `paraview_scene_list_sources` | List all pipeline sources. |
 | `paraview_scene_list_views` | List open render views. |
-| `paraview_source_get_properties` | Return the properties of a named source. |
+| `paraview_source_get_properties` | Return a source's properties and data: counts, bounds, arrays with ranges, time steps. |
 
 ### Data loading
 
@@ -496,6 +496,7 @@ paraview-mcp-server/
 │       ├── gui_bridge.py        # Experimental in-GUI bridge helpers
 │       ├── command_handler.py   # Command registry and paraview.simple handlers (27 commands)
 │       ├── models.py            # Bridge parameter validation
+│       ├── data.py              # Data summaries and array checks
 │       ├── runtime.py           # State directory and local auth token
 │       └── execution.py         # Trusted local python.execute helper
 ├── demos/

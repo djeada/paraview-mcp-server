@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from paraview_mcp_bridge import data
 from paraview_mcp_bridge.execution import find_render_api_calls
 from paraview_mcp_bridge.models import (
     DisplayColorByParams,
@@ -292,6 +293,62 @@ class CommandHandler:
         pvs.Show(proxy, view)
         return True
 
+    @staticmethod
+    def _input_proxies(proxy: Any) -> list[Any]:
+        if not CommandHandler._proxy_has_property(proxy, "Input"):
+            return []
+        value = getattr(proxy, "Input", None)
+        values = value if isinstance(value, (list, tuple)) else [value]
+        # A connection to a particular output port wraps the producing proxy.
+        return [getattr(item, "Proxy", item) if hasattr(item, "Port") else item for item in values if item is not None]
+
+    def _input_names(self, proxy: Any) -> list[str]:
+        names = (self._safe_source_name(item) for item in self._input_proxies(proxy))
+        return [name for name in names if name is not None]
+
+    def _create_filter(self, pvs: Any, build: Callable[[], Any]) -> Any:
+        """Run *build*, removing whatever it added to the pipeline if it fails."""
+        before = set(pvs.GetSources())
+        try:
+            return build()
+        except Exception:
+            for key, proxy in list(pvs.GetSources().items()):
+                if key not in before:
+                    pvs.Delete(proxy)
+            raise
+
+    def _filter_result(self, pvs: Any, filt: Any, details: dict) -> dict:
+        result = {"name": self._safe_source_name(filt), **details}
+        result["shown"] = self._show_if_render_view(pvs, filt)
+        result["data"] = data.size(filt)
+        if result["data"]["points"] == 0:
+            result["warning"] = (
+                "The filter produced no data. Compare its values with the array ranges and bounds "
+                "that source.get_properties reports for the input."
+            )
+        return result
+
+    @staticmethod
+    def _server_files_are_local(pvs: Any) -> bool:
+        """Whether files written by the data server can be checked from this process."""
+        connection = getattr(getattr(pvs, "servermanager", None), "ActiveConnection", None)
+        is_remote = getattr(connection, "IsRemote", None)
+        if not callable(is_remote) or is_remote() is not True:
+            return True
+        return any(host in str(connection) for host in ("localhost", "127.0.0.1"))
+
+    @staticmethod
+    def _require_parent(filepath: str) -> None:
+        parent = Path(filepath).expanduser().parent
+        if not parent.is_dir():
+            raise ValueError(f"Cannot write {filepath}: folder {parent} does not exist")
+
+    @staticmethod
+    def _require_written(filepath: str, reported: Any, hint: str) -> None:
+        # ParaView logs write failures instead of raising them.
+        if reported is False or not Path(filepath).expanduser().is_file():
+            raise RuntimeError(f"ParaView did not write {filepath}. {hint}")
+
     # ------------------------------------------------------------------
     # Scene / session handlers
     # ------------------------------------------------------------------
@@ -315,6 +372,7 @@ class CommandHandler:
                     "name": name,
                     "id": str(_id),
                     "proxy_class": type(proxy).__name__,
+                    "inputs": self._input_names(proxy),
                 }
             )
         return {"sources": sources}
@@ -342,7 +400,7 @@ class CommandHandler:
                     props[prop_name] = value
             except Exception:
                 pass
-        return {"name": params["name"], "properties": props}
+        return {"name": params["name"], "properties": props, "data": data.summary(src)}
 
     # ------------------------------------------------------------------
     # Data loading handlers
@@ -368,17 +426,28 @@ class CommandHandler:
             "filepath": filepath,
             "proxy_class": type(src).__name__,
             "shown": shown,
+            "data": data.summary(src),
         }
 
     def _source_delete(self, params: dict) -> dict:
         pvs = self._import_pv()
         src = self._find_source(params["name"])
+        consumers = sorted(
+            name
+            for (name, _id), proxy in pvs.GetSources().items()
+            if any(item is src or item == src for item in self._input_proxies(proxy))
+        )
+        if consumers:
+            raise ValueError(f"{params['name']!r} feeds {', '.join(consumers)}; delete those first")
         pvs.Delete(src)
         return {"deleted": params["name"]}
 
     def _source_rename(self, params: dict) -> dict:
         pvs = self._import_pv()
         src = self._find_source(params["name"])
+        taken = {name for name, _id in pvs.GetSources()} - {params["name"]}
+        if params["new_name"] in taken:
+            raise ValueError(f"A source named {params['new_name']!r} already exists")
         pvs.RenameSource(params["new_name"], src)
         return {"old_name": params["name"], "new_name": params["new_name"]}
 
@@ -408,6 +477,10 @@ class CommandHandler:
         array = params["array"]
         component = int(params.get("component", -1))
         association = params.get("association", "POINTS")
+        _, components = data.require_array(src, array, association)
+        # ParaView crashes on its next render if the colour map points past the array.
+        if component >= components:
+            raise ValueError(f"component {component} is out of range: {array!r} has {components} component(s)")
         pvs.ColorBy(display, (association, array))
         lut = pvs.GetColorTransferFunction(array)
         if component < 0:
@@ -428,6 +501,9 @@ class CommandHandler:
         src = self._find_source(params["name"])
         view = self._require_render_view(pvs)
         display = pvs.GetDisplayProperties(src, view)
+        available = [str(item) for item in display.GetProperty("Representation").GetAvailable()]
+        if available and params["representation"] not in available:
+            raise ValueError(f"Unknown representation {params['representation']!r}. Available: {', '.join(available)}")
         display.Representation = params["representation"]
         return {"name": params["name"], "representation": params["representation"]}
 
@@ -520,7 +596,11 @@ class CommandHandler:
         height = int(params.get("height", 1080))
         transparent = bool(params.get("transparent", False))
         view = self._require_render_view(pvs)
-        pvs.SaveScreenshot(filepath, view, ImageResolution=[width, height], TransparentBackground=int(transparent))
+        self._require_parent(filepath)
+        reported = pvs.SaveScreenshot(
+            filepath, view, ImageResolution=[width, height], TransparentBackground=int(transparent)
+        )
+        self._require_written(filepath, reported, "Use a .png, .jpg, .bmp, .tif or .ppm file name.")
         return {
             "filepath": filepath,
             "resolution": [width, height],
@@ -531,7 +611,17 @@ class CommandHandler:
         pvs = self._import_pv()
         src = self._find_source(params["name"])
         filepath = params["filepath"]
-        pvs.SaveData(filepath, proxy=src)
+        local = self._server_files_are_local(pvs)
+        if local:
+            self._require_parent(filepath)
+        hint = "Check that the extension has a writer for this data type, such as .vtu, .vtp, .vtm or .csv."
+        try:
+            pvs.SaveData(filepath, proxy=src)
+        except AttributeError as exc:
+            # What ParaView raises when it finds no writer.
+            raise RuntimeError(f"ParaView cannot write {filepath}. {hint}") from exc
+        if local:
+            self._require_written(filepath, None, hint)
         return {"name": params["name"], "filepath": filepath}
 
     def _export_animation(self, params: dict) -> dict:
@@ -549,7 +639,9 @@ class CommandHandler:
         }
         if frame_start is not None and frame_end is not None:
             save_kwargs["FrameWindow"] = [int(frame_start), int(frame_end)]
-        pvs.SaveAnimation(filepath, view, **save_kwargs)
+        self._require_parent(filepath)
+        if pvs.SaveAnimation(filepath, view, **save_kwargs) is False:
+            raise RuntimeError(f"ParaView did not write {filepath}. Use .avi, .ogv, or .png for a frame series.")
         result = {
             "filepath": filepath,
             "resolution": [width, height],
@@ -565,58 +657,54 @@ class CommandHandler:
     # ------------------------------------------------------------------
 
     def _filter_slice(self, params: dict) -> dict:
-        pvs = self._import_pv()
-        src = self._find_source(params["input"])
-        origin = params.get("origin", [0.0, 0.0, 0.0])
-        normal = params.get("normal", [1.0, 0.0, 0.0])
-        filt = pvs.Slice(Input=src)
-        filt.SliceType.Origin = origin
-        filt.SliceType.Normal = normal
-        shown = self._show_if_render_view(pvs, filt)
-        return {
-            "name": self._safe_source_name(filt),
-            "input": params["input"],
-            "filter": "Slice",
-            "origin": origin,
-            "normal": normal,
-            "shown": shown,
-        }
+        return self._plane_filter(params, "Slice")
 
     def _filter_clip(self, params: dict) -> dict:
+        return self._plane_filter(params, "Clip")
+
+    def _plane_filter(self, params: dict, kind: str) -> dict:
         pvs = self._import_pv()
         src = self._find_source(params["input"])
         origin = params.get("origin", [0.0, 0.0, 0.0])
         normal = params.get("normal", [1.0, 0.0, 0.0])
-        filt = pvs.Clip(Input=src)
-        filt.ClipType.Origin = origin
-        filt.ClipType.Normal = normal
-        shown = self._show_if_render_view(pvs, filt)
-        return {
-            "name": self._safe_source_name(filt),
-            "input": params["input"],
-            "filter": "Clip",
-            "origin": origin,
-            "normal": normal,
-            "shown": shown,
-        }
+
+        def build() -> Any:
+            filt = getattr(pvs, kind)(Input=src)
+            plane = getattr(filt, f"{kind}Type")
+            plane.Origin = origin
+            plane.Normal = normal
+            return filt
+
+        filt = self._create_filter(pvs, build)
+        return self._filter_result(
+            pvs, filt, {"input": params["input"], "filter": kind, "origin": origin, "normal": normal}
+        )
 
     def _filter_contour(self, params: dict) -> dict:
         pvs = self._import_pv()
         src = self._find_source(params["input"])
         array = params["array"]
         values = list(params["values"])
-        filt = pvs.Contour(Input=src)
-        filt.ContourBy = ["POINTS", array]
-        filt.Isosurfaces = values
-        shown = self._show_if_render_view(pvs, filt)
-        return {
-            "name": self._safe_source_name(filt),
-            "input": params["input"],
-            "filter": "Contour",
-            "array": array,
-            "values": values,
-            "shown": shown,
-        }
+        association, _ = data.require_array(src, array)
+
+        def build() -> Any:
+            filt = pvs.Contour(Input=src)
+            filt.ContourBy = [association, array]
+            filt.Isosurfaces = values
+            return filt
+
+        filt = self._create_filter(pvs, build)
+        return self._filter_result(
+            pvs,
+            filt,
+            {
+                "input": params["input"],
+                "filter": "Contour",
+                "array": array,
+                "association": association,
+                "values": values,
+            },
+        )
 
     def _filter_threshold(self, params: dict) -> dict:
         pvs = self._import_pv()
@@ -624,25 +712,33 @@ class CommandHandler:
         array = params["array"]
         lower = float(params["lower"])
         upper = float(params["upper"])
-        filt = pvs.Threshold(Input=src)
-        filt.Scalars = ["POINTS", array]
-        if self._proxy_has_property(filt, "ThresholdRange"):
-            filt.ThresholdRange = [lower, upper]
-        else:
-            filt.LowerThreshold = lower
-            filt.UpperThreshold = upper
-            if self._proxy_has_property(filt, "ThresholdMethod"):
-                filt.ThresholdMethod = "Between"
-        shown = self._show_if_render_view(pvs, filt)
-        return {
-            "name": self._safe_source_name(filt),
-            "input": params["input"],
-            "filter": "Threshold",
-            "array": array,
-            "lower": lower,
-            "upper": upper,
-            "shown": shown,
-        }
+        association, _ = data.require_array(src, array)
+
+        def build() -> Any:
+            filt = pvs.Threshold(Input=src)
+            filt.Scalars = [association, array]
+            if self._proxy_has_property(filt, "ThresholdRange"):
+                filt.ThresholdRange = [lower, upper]
+            else:
+                filt.LowerThreshold = lower
+                filt.UpperThreshold = upper
+                if self._proxy_has_property(filt, "ThresholdMethod"):
+                    filt.ThresholdMethod = "Between"
+            return filt
+
+        filt = self._create_filter(pvs, build)
+        return self._filter_result(
+            pvs,
+            filt,
+            {
+                "input": params["input"],
+                "filter": "Threshold",
+                "array": array,
+                "association": association,
+                "lower": lower,
+                "upper": upper,
+            },
+        )
 
     # ------------------------------------------------------------------
     # Filter handlers — advanced
@@ -654,19 +750,32 @@ class CommandHandler:
         expression = params["expression"]
         result_name = params.get("result_name", "Result")
         attribute_type = params.get("attribute_type", "Point Data")
-        filt = pvs.Calculator(Input=src)
-        filt.Function = expression
-        filt.ResultArrayName = result_name
-        filt.AttributeType = attribute_type
-        shown = self._show_if_render_view(pvs, filt)
-        return {
-            "name": self._safe_source_name(filt),
-            "input": params["input"],
-            "filter": "Calculator",
-            "expression": expression,
-            "result_name": result_name,
-            "shown": shown,
-        }
+        association = "CELLS" if attribute_type == "Cell Data" else "POINTS"
+        src.UpdatePipeline()
+        existing = data.array_names(src, association)
+        # A failed expression adds no array, which an input array of the same name would hide.
+        probe_name = "mcp_expression_check" if result_name in existing else result_name
+
+        def build() -> Any:
+            filt = pvs.Calculator(Input=src)
+            filt.Function = expression
+            filt.AttributeType = attribute_type
+            filt.ResultArrayName = probe_name
+            filt.UpdatePipeline()
+            if data.size(filt)["points"] and probe_name not in data.array_names(filt, association):
+                raise ValueError(
+                    f"ParaView could not evaluate {expression!r}. Use the input's {attribute_type.lower()} arrays "
+                    f"({', '.join(existing) or 'none'}) or coords, coordsX, coordsY, coordsZ."
+                )
+            filt.ResultArrayName = result_name
+            return filt
+
+        filt = self._create_filter(pvs, build)
+        return self._filter_result(
+            pvs,
+            filt,
+            {"input": params["input"], "filter": "Calculator", "expression": expression, "result_name": result_name},
+        )
 
     def _filter_stream_tracer(self, params: dict) -> dict:
         pvs = self._import_pv()
@@ -674,23 +783,36 @@ class CommandHandler:
         seed_type = params.get("seed_type", DEFAULT_STREAM_TRACER_SEED_TYPE)
         integration_direction = params.get("integration_direction", "BOTH")
         num_points = int(params.get("num_points", 100))
-        max_length = float(params.get("max_length", 1.0))
-        filt = pvs.StreamTracer(Input=src, SeedType=seed_type)
-        filt.IntegrationDirection = integration_direction
-        filt.MaximumStreamlineLength = max_length
-        if hasattr(filt, "SeedType") and hasattr(filt.SeedType, "NumberOfPoints"):
-            filt.SeedType.NumberOfPoints = num_points
-        shown = self._show_if_render_view(pvs, filt)
-        return {
-            "name": self._safe_source_name(filt),
-            "input": params["input"],
-            "filter": "StreamTracer",
-            "seed_type": seed_type,
-            "integration_direction": integration_direction,
-            "num_points": num_points,
-            "max_length": max_length,
-            "shown": shown,
-        }
+        max_length = params.get("max_length")
+        if not data.vector_arrays(src):
+            raise ValueError(
+                f"{params['input']!r} has no 3-component vector array to trace; make one with filter.calculator. "
+                f"{data.describe_arrays(src)}"
+            )
+
+        def build() -> Any:
+            filt = pvs.StreamTracer(Input=src, SeedType=seed_type)
+            filt.IntegrationDirection = integration_direction
+            # Without a value ParaView picks a length that suits the data's size.
+            if max_length is not None:
+                filt.MaximumStreamlineLength = float(max_length)
+            if hasattr(filt, "SeedType") and hasattr(filt.SeedType, "NumberOfPoints"):
+                filt.SeedType.NumberOfPoints = num_points
+            return filt
+
+        filt = self._create_filter(pvs, build)
+        return self._filter_result(
+            pvs,
+            filt,
+            {
+                "input": params["input"],
+                "filter": "StreamTracer",
+                "seed_type": seed_type,
+                "integration_direction": integration_direction,
+                "num_points": num_points,
+                "max_length": float(filt.MaximumStreamlineLength),
+            },
+        )
 
     def _filter_glyph(self, params: dict) -> dict:
         pvs = self._import_pv()
@@ -698,19 +820,21 @@ class CommandHandler:
         glyph_type = params.get("glyph_type", "Arrow")
         scale_array = params.get("scale_array")
         scale_factor = float(params.get("scale_factor", 1.0))
-        filt = pvs.Glyph(Input=src, GlyphType=glyph_type)
-        filt.ScaleFactor = scale_factor
-        if scale_array:
-            filt.ScaleArray = ["POINTS", scale_array]
-        shown = self._show_if_render_view(pvs, filt)
-        return {
-            "name": self._safe_source_name(filt),
-            "input": params["input"],
-            "filter": "Glyph",
-            "glyph_type": glyph_type,
-            "scale_factor": scale_factor,
-            "shown": shown,
-        }
+        association = data.require_array(src, scale_array)[0] if scale_array else None
+
+        def build() -> Any:
+            filt = pvs.Glyph(Input=src, GlyphType=glyph_type)
+            filt.ScaleFactor = scale_factor
+            if scale_array:
+                filt.ScaleArray = [association, scale_array]
+            return filt
+
+        filt = self._create_filter(pvs, build)
+        return self._filter_result(
+            pvs,
+            filt,
+            {"input": params["input"], "filter": "Glyph", "glyph_type": glyph_type, "scale_factor": scale_factor},
+        )
 
     # ------------------------------------------------------------------
     # Python execution handler

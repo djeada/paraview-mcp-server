@@ -562,6 +562,36 @@ def build_scenarios(dataset: str, outdir: Path) -> list[Scenario]:
                     check=lambda r: "ValueError: boom" in (r.get("error") or ""),
                 ),
                 Step(
+                    "paraview_source_get_properties",
+                    {"name": "Volume"},
+                    note="The arrays, ranges and bounds an assistant needs before choosing values.",
+                    check=lambda r: r["data"]["point_arrays"][0]["name"] == "RTData" and r["data"]["bounds"],
+                ),
+                Step(
+                    "paraview_display_color_by",
+                    {"name": "Volume", "array": "RTData", "component": 7},
+                    note="A component past the end of the array used to crash ParaView at the next render.",
+                    check=lambda r: r.get("__error__") and "out of range" in r["__error__"],
+                ),
+                Step(
+                    "paraview_filter_contour",
+                    {"input": "Volume", "array": "Pressure", "values": [1.0]},
+                    note="A missing array is an error that names the arrays there are.",
+                    check=lambda r: r.get("__error__") and "RTData" in r["__error__"],
+                ),
+                Step(
+                    "paraview_filter_calculator",
+                    {"input": "Volume", "expression": "Nope * 2"},
+                    note="An expression ParaView cannot evaluate adds nothing to the pipeline.",
+                    check=lambda r: r.get("__error__") and "could not evaluate" in r["__error__"],
+                ),
+                Step(
+                    "paraview_export_screenshot",
+                    {"filepath": "/nonexistent-folder/shot.png"},
+                    note="ParaView only logs a failed write; the tool reports it.",
+                    check=lambda r: r.get("__error__") and "does not exist" in r["__error__"],
+                ),
+                Step(
                     "paraview_scene_get_info",
                     note="The session is still healthy after all of that.",
                     check=lambda r: r.get("source_count", 0) > 0,

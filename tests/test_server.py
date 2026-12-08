@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import os
 import signal
+import subprocess
 import sys
 import time
 from typing import Any
@@ -15,6 +17,8 @@ from paraview_mcp_server.headless import HeadlessJobManager, HeadlessPvpythonExe
 from paraview_mcp_server.server import (
     HEADLESS_JOB_MANAGER,
     ParaViewConnection,
+    _group_alive,
+    _stop_process_tree,
     export_animation,
     export_screenshot,
     filter_stream_tracer,
@@ -449,7 +453,6 @@ class TestMCPToolFunctions:
                 "seed_type": "Point Cloud",
                 "integration_direction": "BACKWARD",
                 "num_points": 100,
-                "max_length": 1.0,
             },
         )
 
@@ -972,3 +975,81 @@ class TestCancellationKillsTheProcessTree:
 
         assert result["status"] == "cancelled"
         assert (5150, signal.SIGTERM) in killed, "cancel must reach pvpython-real, not just the launcher"
+
+
+async def _bridge(answer):
+    """A local stand-in bridge; *answer* returns the reply line or None to hang up."""
+    seen: list[str] = []
+
+    async def serve(reader, writer):
+        while line := await reader.readline():
+            request = json.loads(line)
+            seen.append(request["command"])
+            reply = answer(request, len(seen))
+            if reply is None:
+                break
+            writer.write(reply.encode() + b"\n")
+            await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    return server, seen, ParaViewConnection(port=server.sockets[0].getsockname()[1])
+
+
+def _ok(request, result):
+    return json.dumps({"id": request["id"], "success": True, "result": result})
+
+
+class TestBridgeTransport:
+    @pytest.mark.asyncio
+    async def test_reply_larger_than_the_asyncio_default_limit(self):
+        server, _, conn = await _bridge(lambda request, count: _ok(request, "x" * 500_000))
+        async with server:
+            assert len(await conn.send_command("python.execute", {"code": "pass"})) == 500_000
+            await conn.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_a_change_is_not_sent_twice_when_the_reply_is_lost(self):
+        server, seen, conn = await _bridge(lambda request, count: None)
+        async with server:
+            with pytest.raises(ConnectionError, match="may already have run"):
+                await conn.send_command("filter.slice", {"input": "a"})
+        assert seen == ["filter.slice"]
+
+    @pytest.mark.asyncio
+    async def test_a_query_is_retried(self):
+        server, seen, conn = await _bridge(lambda request, count: None if count == 1 else _ok(request, {}))
+        async with server:
+            assert await conn.send_command("scene.get_info") == {}
+            await conn.disconnect()
+        assert seen == ["scene.get_info"] * 2
+
+    @pytest.mark.asyncio
+    async def test_a_restarted_bridge_is_reconnected_before_sending(self):
+        server, seen, conn = await _bridge(lambda request, count: _ok(request, count))
+        async with server:
+            await conn.send_command("filter.slice", {"input": "a"})
+            conn._reader.feed_eof()
+            assert await conn.send_command("filter.clip", {"input": "a"}) == 2
+            await conn.disconnect()
+        assert seen == ["filter.slice", "filter.clip"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX only")
+class TestSessionStopStopsTheWholeTree:
+    @pytest.mark.parametrize("ignore_term", [False, True])
+    def test_children_do_not_survive(self, tmp_path, ignore_term):
+        child_pid = tmp_path / "child.pid"
+        trap = "trap '' TERM; " if ignore_term else ""
+        proc = subprocess.Popen(["sh", "-c", f"{trap}sleep 60 & echo $! > {child_pid}; wait"], start_new_session=True)
+        deadline = time.monotonic() + 5
+        while not (child_pid.exists() and child_pid.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+        _stop_process_tree(proc, grace=1.0)
+
+        assert proc.returncode is not None
+        deadline = time.monotonic() + 5
+        while _group_alive(proc.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _group_alive(proc.pid)

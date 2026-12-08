@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -24,6 +25,10 @@ logger = logging.getLogger(__name__)
 # bridge instead of whatever is on the default port.
 PARAVIEW_HOST = os.environ.get("PARAVIEW_MCP_BRIDGE_HOST", "127.0.0.1")
 PARAVIEW_PORT = int(os.environ.get("PARAVIEW_MCP_BRIDGE_PORT", "9876"))
+# One reply is one line; asyncio's default limit of 64 KiB is less than a script's output.
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+# Commands that may be sent again when a reply is lost, because they change nothing.
+REPEATABLE_COMMANDS = frozenset({"scene.get_info", "scene.list_sources", "scene.list_views", "source.get_properties"})
 VALID_TRANSPORTS = ("bridge", "headless")
 HEADLESS_JOB_MANAGER = HeadlessJobManager()
 SESSION_PROCESS: subprocess.Popen[bytes] | None = None
@@ -92,6 +97,44 @@ def _process_state(proc: subprocess.Popen[bytes] | None) -> dict[str, Any]:
     }
 
 
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _stop_process_tree(proc: subprocess.Popen[bytes], *, grace: float = 5.0) -> None:
+    """Stop the launcher and everything it started.
+
+    The launcher leads its own process group, which also holds pvserver, the GUI,
+    the bridge and the ``pvpython-real`` that pvpython forks. Signalling only the
+    launcher would leave all of those running.
+    """
+    if os.name != "posix" or not isinstance(proc, subprocess.Popen):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=grace)
+        return
+    with suppress(OSError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        proc.poll()  # reap the launcher, so that its zombie does not count
+        if not _group_alive(proc.pid):
+            break
+        time.sleep(0.1)
+    else:
+        with suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait(timeout=grace)
+
+
 def _read_log_tail(log_path: Path, *, max_chars: int = 2000) -> str:
     """Return the end of the launcher log, for surfacing a failed start."""
     try:
@@ -123,9 +166,10 @@ class ParaViewConnection:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
+        self._sent = False
 
     async def connect(self):
-        self._reader, self._writer = await asyncio.open_connection(self.host, self.port)
+        self._reader, self._writer = await asyncio.open_connection(self.host, self.port, limit=MAX_RESPONSE_BYTES)
         logger.info("Connected to ParaView bridge at %s:%s", self.host, self.port)
 
     async def _drop_connection(self):
@@ -156,6 +200,9 @@ class ParaViewConnection:
             request["token"] = token
 
         async with self._lock:
+            # A restarted bridge leaves a closed socket behind; replace it before sending.
+            if self._reader is not None and self._reader.at_eof() is True:
+                await self._drop_connection()
             # Connect inside the lock: two concurrent tool calls racing here
             # would otherwise each open a socket and leak one of them.
             if not self._writer:
@@ -163,6 +210,7 @@ class ParaViewConnection:
             assert self._reader is not None
             assert self._writer is not None
             try:
+                self._sent = True
                 self._writer.write(json.dumps(request).encode() + b"\n")
                 await self._writer.drain()
 
@@ -181,7 +229,8 @@ class ParaViewConnection:
             except asyncio.CancelledError:
                 await self._drop_connection()
                 raise
-            except (ConnectionError, OSError, json.JSONDecodeError) as e:
+            except (ConnectionError, OSError, ValueError) as e:
+                # ValueError covers a reply that is not JSON or longer than the limit.
                 await self._drop_connection()
                 if isinstance(e, json.JSONDecodeError):
                     raise ConnectionError("Lost connection to ParaView bridge: invalid JSON response") from e
@@ -192,14 +241,20 @@ class ParaViewConnection:
 
         A bridge-side process can be restarted while the MCP server keeps an old
         socket. Retry one time on transport failures so the next tool call can
-        recover without forcing the MCP server process to restart.
+        recover without forcing the MCP server process to restart. A command that
+        changes the session is not sent twice: the bridge may have run it.
         """
         last_error: ConnectionError | OSError | None = None
         for attempt in range(2):
+            self._sent = False
             try:
                 return await self._send_command_once(command, params)
             except (ConnectionError, OSError) as exc:
                 last_error = exc
+                if self._sent and command not in REPEATABLE_COMMANDS:
+                    raise ConnectionError(
+                        f"{exc}. {command} may already have run; inspect the session before repeating it."
+                    ) from exc
                 if attempt == 0:
                     logger.info("Retrying ParaView bridge command after reconnect: %s", command)
                     continue
@@ -333,7 +388,7 @@ async def session_start(
         bridge_port=bridge_port,
     )
     SESSION_PROCESS = _start_process(command, SESSION_LOG_PATH)
-    bridge_reachable = _wait_for_open_port(bridge_host, bridge_port, timeout=wait_seconds)
+    bridge_reachable = await asyncio.to_thread(_wait_for_open_port, bridge_host, bridge_port, timeout=wait_seconds)
     process_returncode = SESSION_PROCESS.poll()
     started = process_returncode is None
 
@@ -367,13 +422,7 @@ async def session_stop(ctx: Context) -> str:
     if proc is None:
         return json.dumps({"stopped": False, "reason": "no managed session process"}, indent=2)
 
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
+    await asyncio.to_thread(_stop_process_tree, proc)
 
     result = {"stopped": True, "returncode": proc.returncode, "pid": proc.pid}
     SESSION_PROCESS = None
@@ -414,7 +463,10 @@ async def scene_list_views(ctx: Context) -> str:
 
 @mcp.tool(
     name="paraview_source_get_properties",
-    description="Get the properties and metadata of a named source in the ParaView pipeline.",
+    description=(
+        "Get a named source's properties and its data: type, point and cell counts, bounds, "
+        "point and cell arrays with their ranges, and time steps. Call it before choosing arrays or values."
+    ),
 )
 async def source_get_properties(ctx: Context, name: str) -> str:
     result = await _get_conn(ctx).send_command("source.get_properties", {"name": name})
@@ -575,7 +627,10 @@ async def filter_calculator(
 
 @mcp.tool(
     name="paraview_filter_stream_tracer",
-    description=("Apply a Stream Tracer filter to a named vector source. Generates streamlines from seed points."),
+    description=(
+        "Apply a Stream Tracer filter to a named vector source. Generates streamlines from seed points. "
+        "Without max_length, ParaView picks one that suits the data's size."
+    ),
 )
 async def filter_stream_tracer(
     ctx: Context,
@@ -583,18 +638,17 @@ async def filter_stream_tracer(
     seed_type: str = "Point Cloud",
     integration_direction: str = "BOTH",
     num_points: int = 100,
-    max_length: float = 1.0,
+    max_length: float | None = None,
 ) -> str:
-    result = await _get_conn(ctx).send_command(
-        "filter.stream_tracer",
-        {
-            "input": input,
-            "seed_type": seed_type,
-            "integration_direction": integration_direction,
-            "num_points": num_points,
-            "max_length": max_length,
-        },
-    )
+    params: dict[str, Any] = {
+        "input": input,
+        "seed_type": seed_type,
+        "integration_direction": integration_direction,
+        "num_points": num_points,
+    }
+    if max_length is not None:
+        params["max_length"] = max_length
+    result = await _get_conn(ctx).send_command("filter.stream_tracer", params)
     return json.dumps(result, indent=2)
 
 

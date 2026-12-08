@@ -101,6 +101,7 @@ Shell.
 | `command_handler.py` | Command registry mapping 27 command names to `paraview.simple` calls |
 | `execution.py` | `execute_code()` — trusted local Python execution with timeout, bounded thread-routed output capture, and optional script path validation |
 | `models.py` | Dependency-free parameter validation for every bridge command |
+| `data.py` | Data summaries, and checks that the arrays a command names exist |
 | `runtime.py` | Private state directory and the local auth token shared with the MCP server |
 | `__init__.py` | Package marker |
 
@@ -167,7 +168,7 @@ that sends more without a newline is disconnected.
 | `paraview_scene_get_info` | `scene.get_info` | Source count, active view |
 | `paraview_scene_list_sources` | `scene.list_sources` | All pipeline sources |
 | `paraview_scene_list_views` | `scene.list_views` | All render views |
-| `paraview_source_get_properties` | `source.get_properties` | Properties of a source |
+| `paraview_source_get_properties` | `source.get_properties` | Properties of a source and a summary of its data |
 
 ### Data loading (3)
 | MCP tool | Bridge command | Description |
@@ -388,6 +389,7 @@ paraview-mcp-server/
 │       ├── gui_bridge.py        # in-GUI bridge polled from ParaView's event loop
 │       ├── command_handler.py   # 27-command registry
 │       ├── models.py            # parameter validation
+│       ├── data.py              # data summaries and array checks
 │       ├── runtime.py           # state dir + auth token
 │       └── execution.py         # trusted local python.execute helper
 ├── scripts/
