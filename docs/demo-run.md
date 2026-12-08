@@ -33,7 +33,7 @@ Each scenario below is a prompt a user could give an MCP client, the tool calls 
 |---|---|---|
 | ✓ | `paraview_source_open_file` | `{"name": "XMLImageDataReader1", "label": "XML Image Data Reader", "filepath": "/home/adam/my_repos/paraview-mcp-server/demos/output/demo.vti", "proxy_class":…` |
 | ✓ | `paraview_source_rename` | `{"old_name": "XMLImageDataReader1", "new_name": "Volume"}` |
-| ✓ | `paraview_scene_list_sources` | `{"sources": [{"name": "Volume", "id": "3219", "proxy_class": "XMLImageDataReader"}]}` |
+| ✓ | `paraview_scene_list_sources` | `{"sources": [{"name": "Volume", "id": "3219", "proxy_class": "XMLImageDataReader", "inputs": []}]}` |
 | ✓ | `paraview_display_set_representation` | `{"name": "Volume", "representation": "Surface"}` |
 | ✓ | `paraview_view_reset_camera` | `{"reset": true}` |
 | ✓ | `paraview_export_screenshot` | `{"filepath": "/home/adam/my_repos/paraview-mcp-server/demos/output/02-open-and-render.png", "resolution": [800, 600], "transparent": false}` |
@@ -70,10 +70,10 @@ Each scenario below is a prompt a user could give an MCP client, the tool calls 
 
 | Step | Tool | Result |
 |---|---|---|
-| ✓ | `paraview_filter_contour` | `{"name": "Contour1", "input": "Volume", "filter": "Contour", "array": "RTData", "values": [80.0, 150.0], "shown": true}` |
+| ✓ | `paraview_filter_contour` | `{"name": "Contour1", "input": "Volume", "filter": "Contour", "array": "RTData", "association": "POINTS", "values": [80.0, 150.0], "shown": true, "data": {"po…` |
 | ✓ | `paraview_display_hide` | `{"hidden": "Volume"}` |
 | ✓ | `paraview_display_color_by` | `{"name": "Contour1", "array": "RTData", "association": "POINTS", "component": -1}` |
-| ✓ | `paraview_scene_list_sources` | `{"sources": [{"name": "Contour1", "id": "3605", "proxy_class": "Contour"}, {"name": "Volume", "id": "3219", "proxy_class": "XMLImageDataReader"}]}` |
+| ✓ | `paraview_scene_list_sources` | `{"sources": [{"name": "Contour1", "id": "3605", "proxy_class": "Contour", "inputs": ["Volume"]}, {"name": "Volume", "id": "3219", "proxy_class": "XMLImageDat…` |
 | ✓ | `paraview_view_reset_camera` | `{"reset": true}` |
 | ✓ | `paraview_export_screenshot` | `{"filepath": "/home/adam/my_repos/paraview-mcp-server/demos/output/04-contour.png", "resolution": [800, 600], "transparent": false}` |
 
@@ -91,7 +91,7 @@ Each scenario below is a prompt a user could give an MCP client, the tool calls 
 | Step | Tool | Result |
 |---|---|---|
 | ✓ | `paraview_display_hide` | `{"hidden": "Contour1"}` |
-| ✓ | `paraview_filter_slice` | `{"name": "Slice1", "input": "Volume", "filter": "Slice", "origin": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "shown": true}` |
+| ✓ | `paraview_filter_slice` | `{"name": "Slice1", "input": "Volume", "filter": "Slice", "origin": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "shown": true, "data": {"points": 1681, "cells…` |
 | ✓ | `paraview_display_color_by` | `{"name": "Slice1", "array": "RTData", "association": "POINTS", "component": -1}` |
 | ✓ | `paraview_view_set_camera` | `{"position": [90.0, 0.0, 0.0], "focal_point": [0.0, 0.0, 0.0], "view_up": [0.0, 0.0, 1.0], "parallel_scale": 34.64101615137755}` |
 | ✓ | `paraview_export_screenshot` | `{"filepath": "/home/adam/my_repos/paraview-mcp-server/demos/output/05-slice-and-camera.png", "resolution": [800, 600], "transparent": false}` |
@@ -108,9 +108,9 @@ Each scenario below is a prompt a user could give an MCP client, the tool calls 
 
 | Step | Tool | Result |
 |---|---|---|
-| ✓ | `paraview_filter_threshold` | `{"name": "Threshold1", "input": "Volume", "filter": "Threshold", "array": "RTData", "lower": 100.0, "upper": 200.0, "shown": true}` |
+| ✓ | `paraview_filter_threshold` | `{"name": "Threshold1", "input": "Volume", "filter": "Threshold", "array": "RTData", "association": "POINTS", "lower": 100.0, "upper": 200.0, "shown": true, "…` |
 | ✓ | `paraview_export_data` | `{"name": "Threshold1", "filepath": "/home/adam/my_repos/paraview-mcp-server/demos/output/06-threshold.vtu"}` |
-| ✓ | `paraview_source_get_properties` | `{"name": "Threshold1", "properties": {"AllScalars": 1, "Invert": 0, "LowerThreshold": 100.0, "UpperThreshold": 200.0, "UseContinuousCellRange": 0}}` |
+| ✓ | `paraview_source_get_properties` | `{"name": "Threshold1", "properties": {"AllScalars": 1, "Invert": 0, "LowerThreshold": 100.0, "UpperThreshold": 200.0, "UseContinuousCellRange": 0}, "data": {…` |
 
 - **`paraview_export_data`** — Write the thresholded mesh out as an unstructured grid.
 - **`paraview_source_get_properties`** — Read the filter's properties back from the pipeline.
@@ -121,9 +121,9 @@ Each scenario below is a prompt a user could give an MCP client, the tool calls 
 
 | Step | Tool | Result |
 |---|---|---|
-| ✓ | `paraview_python_exec` | `{"result": {"points": 68921, "cells": 64000, "range": [34.015, 286.341]}, "stdout": "", "stderr": "", "error": null, "duration_seconds": 0.0016, "timed_out":…` |
-| ✓ | `paraview_python_exec` | `{"result": {"shown": true}, "stdout": "", "stderr": "", "error": null, "duration_seconds": 0.0435, "timed_out": false, "abandoned_threads": 0}` |
-| ✓ | `paraview_scene_list_sources` | `{"sources": [{"name": "Contour1", "id": "3605", "proxy_class": "Contour"}, {"name": "DemoSphere", "id": "4955", "proxy_class": "Sphere"}, {"name": "Slice1", …` |
+| ✓ | `paraview_python_exec` | `{"result": {"points": 68921, "cells": 64000, "range": [34.015, 286.341]}, "stdout": "", "stderr": "", "error": null, "duration_seconds": 0.0017, "timed_out":…` |
+| ✓ | `paraview_python_exec` | `{"result": {"shown": true}, "stdout": "", "stderr": "", "error": null, "duration_seconds": 0.0421, "timed_out": false, "abandoned_threads": 0}` |
+| ✓ | `paraview_scene_list_sources` | `{"sources": [{"name": "Contour1", "id": "3605", "proxy_class": "Contour", "inputs": ["Volume"]}, {"name": "DemoSphere", "id": "4955", "proxy_class": "Sphere"…` |
 
 - **`paraview_python_exec`** — Arbitrary paraview.simple code, with args passed in and a JSON result out.
 - **`paraview_python_exec`** — mcp.show() displays only when a render view exists, so this is safe in both bridge modes.
@@ -135,8 +135,8 @@ Each scenario below is a prompt a user could give an MCP client, the tool calls 
 
 | Step | Tool | Result |
 |---|---|---|
-| ✓ | `paraview_filter_calculator` | `{"name": "Calculator1", "input": "Volume", "filter": "Calculator", "expression": "coordsY*iHat - coordsX*jHat + 2*kHat", "result_name": "Swirl", "shown": true}` |
-| ✓ | `paraview_filter_glyph` | `{"name": "Glyph1", "input": "Calculator1", "filter": "Glyph", "glyph_type": "Arrow", "scale_factor": 2.0, "shown": true}` |
+| ✓ | `paraview_filter_calculator` | `{"name": "Calculator1", "input": "Volume", "filter": "Calculator", "expression": "coordsY*iHat - coordsX*jHat + 2*kHat", "result_name": "Swirl", "shown": tru…` |
+| ✓ | `paraview_filter_glyph` | `{"name": "Glyph1", "input": "Calculator1", "filter": "Glyph", "glyph_type": "Arrow", "scale_factor": 2.0, "shown": true, "data": {"points": 149296, "cells": …` |
 | ✓ | `paraview_display_hide` | `{"hidden": "Volume"}` |
 | ✓ | `paraview_display_show` | `{"shown": "Glyph1"}` |
 | ✓ | `paraview_view_reset_camera` | `{"reset": true}` |
@@ -166,12 +166,12 @@ Each scenario below is a prompt a user could give an MCP client, the tool calls 
 
 | Step | Tool | Result |
 |---|---|---|
-| ✓ | `paraview_filter_clip` | `{"name": "Clip1", "input": "Volume", "filter": "Clip", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 1.0, 0.0], "shown": true}` |
+| ✓ | `paraview_filter_clip` | `{"name": "Clip1", "input": "Volume", "filter": "Clip", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 1.0, 0.0], "shown": true, "data": {"points": 35301, "cells"…` |
 | ✓ | `paraview_display_color_by` | `{"name": "Clip1", "array": "RTData", "association": "POINTS", "component": -1}` |
 | ✓ | `paraview_display_set_opacity` | `{"name": "Clip1", "opacity": 0.85}` |
 | ✓ | `paraview_export_screenshot` | `{"filepath": "/home/adam/my_repos/paraview-mcp-server/demos/output/11-clip.png", "resolution": [800, 600], "transparent": false}` |
 | ✓ | `paraview_source_delete` | `{"deleted": "StreamTracer1"}` |
-| ✓ | `paraview_scene_list_sources` | `{"sources": [{"name": "Calculator1", "id": "5203", "proxy_class": "Calculator"}, {"name": "Clip1", "id": "6124", "proxy_class": "Clip"}, {"name": "Contour1",…` |
+| ✓ | `paraview_scene_list_sources` | `{"sources": [{"name": "Calculator1", "id": "5203", "proxy_class": "Calculator", "inputs": ["Volume"]}, {"name": "Clip1", "id": "6124", "proxy_class": "Clip",…` |
 
 - **`paraview_display_set_opacity`** — A legal opacity, unlike the rejected one in scenario 08.
 - **`paraview_source_delete`** — Remove the streamlines built in the previous scenario.
@@ -197,10 +197,10 @@ Each scenario below is a prompt a user could give an MCP client, the tool calls 
 
 | Step | Tool | Result |
 |---|---|---|
-| ✓ | `paraview_python_exec_async` | `{"job_id": "headless-job-8b625d54"}` |
-| ✓ | `paraview_job_status` | `{"job_id": "headless-job-8b625d54", "status": "running", "created_at": 1790078144.3149111, "started_at": 1790078144.3154097, "completed_at": null, "result": …` |
-| ✓ | `paraview_job_cancel` | `{"job_id": "headless-job-8b625d54", "status": "cancelled"}` |
-| ✓ | `paraview_job_status` | `{"job_id": "headless-job-8b625d54", "status": "cancelled", "created_at": 1790078144.3149111, "started_at": 1790078144.3154097, "completed_at": 1790078144.319…` |
+| ✓ | `paraview_python_exec_async` | `{"job_id": "headless-job-0bc173d6"}` |
+| ✓ | `paraview_job_status` | `{"job_id": "headless-job-0bc173d6", "status": "running", "created_at": 1796751180.5929902, "started_at": 1796751180.5934966, "completed_at": null, "result": …` |
+| ✓ | `paraview_job_cancel` | `{"job_id": "headless-job-0bc173d6", "status": "cancelled"}` |
+| ✓ | `paraview_job_status` | `{"job_id": "headless-job-0bc173d6", "status": "cancelled", "created_at": 1796751180.5929902, "started_at": 1796751180.5934966, "completed_at": 1796751180.597…` |
 
 - **`paraview_job_status`** — The job is queued or running, not finished.
 - **`paraview_job_cancel`** — Cancelling must terminate the pvpython subprocess, not just mark the record.
@@ -228,12 +228,22 @@ Each scenario below is a prompt a user could give an MCP client, the tool calls 
 | ✓ | `paraview_display_set_opacity` | `{"__error__": "Error executing tool paraview_display_set_opacity: opacity must be between 0.0 and 1.0"}` |
 | ✓ | `paraview_python_exec` | `{"__error__": "Error executing tool paraview_python_exec: transport must be one of bridge, headless, got 'sideways'"}` |
 | ✓ | `paraview_python_exec` | `{"result": null, "stdout": "", "stderr": "", "error": "Traceback (most recent call last):\n  File \"/home/adam/my_repos/paraview-mcp-server/src/paraview_mcp_…` |
+| ✓ | `paraview_source_get_properties` | `{"name": "Volume", "properties": {}, "data": {"points": 68921, "cells": 64000, "bounds": [-20.0, 20.0, -20.0, 20.0, -20.0, 20.0], "type": "vtkImageData", "po…` |
+| ✓ | `paraview_display_color_by` | `{"__error__": "Error executing tool paraview_display_color_by: component 7 is out of range: 'RTData' has 1 component(s)"}` |
+| ✓ | `paraview_filter_contour` | `{"__error__": "Error executing tool paraview_filter_contour: Array 'Pressure' not found. Point arrays: RTData; cell arrays: none"}` |
+| ✓ | `paraview_filter_calculator` | `{"__error__": "Error executing tool paraview_filter_calculator: ParaView could not evaluate 'Nope * 2'. Use the input's point data arrays (RTData) or coords,…` |
+| ✓ | `paraview_export_screenshot` | `{"__error__": "Error executing tool paraview_export_screenshot: Cannot write /nonexistent-folder/shot.png: folder /nonexistent-folder does not exist"}` |
 | ✓ | `paraview_scene_get_info` | `{"source_count": 8, "active_view_type": "RenderView", "render_view_available": true}` |
 
 - **`paraview_source_get_properties`** — An unknown source name is reported, not silently ignored.
 - **`paraview_display_set_opacity`** — Opacity outside 0..1 is rejected by parameter validation.
 - **`paraview_python_exec`** — An unknown transport is rejected instead of silently using the bridge.
 - **`paraview_python_exec`** — A failing script returns its traceback rather than killing the bridge.
+- **`paraview_source_get_properties`** — The arrays, ranges and bounds an assistant needs before choosing values.
+- **`paraview_display_color_by`** — A component past the end of the array used to crash ParaView at the next render.
+- **`paraview_filter_contour`** — A missing array is an error that names the arrays there are.
+- **`paraview_filter_calculator`** — An expression ParaView cannot evaluate adds nothing to the pipeline.
+- **`paraview_export_screenshot`** — ParaView only logs a failed write; the tool reports it.
 - **`paraview_scene_get_info`** — The session is still healthy after all of that.
 
 ## 09-async-job — Run a long job without blocking (PASS)
@@ -242,9 +252,9 @@ Each scenario below is a prompt a user could give an MCP client, the tool calls 
 
 | Step | Tool | Result |
 |---|---|---|
-| ✓ | `paraview_python_exec_async` | `{"job_id": "headless-job-548d17ea"}` |
-| ✓ | `paraview_job_list` | `{"jobs": [{"job_id": "headless-job-8b625d54", "status": "cancelled", "created_at": 1790078144.3149111}, {"job_id": "headless-job-548d17ea", "status": "runnin…` |
-| ✓ | `__poll_job__` | `{"job_id": "headless-job-548d17ea", "status": "succeeded", "created_at": 1790078144.3348544, "started_at": 1790078144.3354185, "completed_at": 1790078145.530…` |
+| ✓ | `paraview_python_exec_async` | `{"job_id": "headless-job-10206edf"}` |
+| ✓ | `paraview_job_list` | `{"jobs": [{"job_id": "headless-job-0bc173d6", "status": "cancelled", "created_at": 1796751180.5929902}, {"job_id": "headless-job-10206edf", "status": "runnin…` |
+| ✓ | `__poll_job__` | `{"job_id": "headless-job-10206edf", "status": "succeeded", "created_at": 1796751180.6298938, "started_at": 1796751180.6303444, "completed_at": 1796751181.862…` |
 
 - **`paraview_python_exec_async`** — Returns a job id immediately; the work happens in a separate pvpython process.
 - **`paraview_job_list`** — The job is tracked by the server.

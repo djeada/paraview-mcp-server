@@ -15,6 +15,26 @@ from unittest.mock import MagicMock
 import pytest
 
 
+class _Array:
+    def __init__(self, components, value_range=(0.0, 1.0)):
+        self.components = components
+        self.value_range = value_range
+
+    def GetNumberOfComponents(self):  # noqa: N802
+        return self.components
+
+    def GetRange(self, component):  # noqa: N802
+        return self.value_range
+
+
+def _arrays(**components):
+    return {name: _Array(count) for name, count in components.items()}
+
+
+def _writes_file(filepath, *args, **kwargs):
+    Path(filepath).write_bytes(b"data")
+
+
 def _make_pv_mock():
     """Return a MagicMock that mimics the paraview.simple API surface."""
     pvs = MagicMock()
@@ -26,6 +46,13 @@ def _make_pv_mock():
     fake_proxy.ListProperties.return_value = ["FileName", "TimestepValues"]
     fake_proxy.FileName = "/data/disk.ex2"
     fake_proxy.TimestepValues = [0.0, 1.0]
+    fake_proxy.PointData = _arrays(Pressure=1, P=1, Velocity=3)
+    fake_proxy.CellData = _arrays(Pressure=3, Density=1)
+    information = fake_proxy.GetDataInformation.return_value
+    information.GetNumberOfPoints.return_value = 8
+    information.GetNumberOfCells.return_value = 1
+    information.GetBounds.return_value = (0.0, 1.0, 0.0, 1.0, 0.0, 1.0)
+    information.GetDataSetTypeAsString.return_value = "vtkUnstructuredGrid"
 
     pvs.GetSources.return_value = {("disk.ex2", 1): fake_proxy}
     fake_view = MagicMock()
@@ -41,9 +68,9 @@ def _make_pv_mock():
     pvs.Delete.return_value = None
     pvs.ResetCamera.return_value = None
     pvs.RenameSource.return_value = None
-    pvs.SaveScreenshot.return_value = None
-    pvs.SaveData.return_value = None
-    pvs.SaveAnimation.return_value = None
+    pvs.SaveScreenshot.side_effect = lambda filepath, *a, **k: _writes_file(filepath)
+    pvs.SaveData.side_effect = _writes_file
+    pvs.SaveAnimation.return_value = True
     pvs.ColorBy.return_value = None
     pvs.UpdateScalarBars.return_value = None
     pvs.GetDisplayProperties.return_value = MagicMock()
@@ -80,6 +107,10 @@ def _make_pv_mock():
     calc_mock.Function = ""
     calc_mock.ResultArrayName = "Result"
     calc_mock.AttributeType = "Point Data"
+    # Like ParaView, the output carries whatever the result array is currently called.
+    calc_mock.UpdatePipeline.side_effect = lambda: setattr(
+        calc_mock, "PointData", _arrays(**{calc_mock.ResultArrayName: 1})
+    )
     pvs.Calculator.return_value = calc_mock
 
     # StreamTracer mock
@@ -376,61 +407,61 @@ class TestViewHandlers:
 
 
 class TestExportHandlers:
-    def test_export_screenshot(self, handler):
+    def test_export_screenshot(self, handler, tmp_path):
         h, pvs = handler
         result = h.handle(
             "export.screenshot",
-            {"filepath": "/tmp/shot.png", "width": 800, "height": 600},
+            {"filepath": str(tmp_path / "shot.png"), "width": 800, "height": 600},
         )
-        assert result["filepath"] == "/tmp/shot.png"
+        assert result["filepath"] == str(tmp_path / "shot.png")
         assert result["resolution"] == [800, 600]
         pvs.SaveScreenshot.assert_called_once()
 
-    def test_export_screenshot_transparent(self, handler):
+    def test_export_screenshot_transparent(self, handler, tmp_path):
         h, pvs = handler
         result = h.handle(
             "export.screenshot",
-            {"filepath": "/tmp/shot.png", "width": 800, "height": 600, "transparent": True},
+            {"filepath": str(tmp_path / "shot.png"), "width": 800, "height": 600, "transparent": True},
         )
         assert result["transparent"] is True
         pvs.SaveScreenshot.assert_called_once_with(
-            "/tmp/shot.png",
+            str(tmp_path / "shot.png"),
             pvs.GetActiveViewOrCreate.return_value,
             ImageResolution=[800, 600],
             TransparentBackground=1,
         )
 
-    def test_export_screenshot_defaults(self, handler):
+    def test_export_screenshot_defaults(self, handler, tmp_path):
         h, pvs = handler
-        result = h.handle("export.screenshot", {"filepath": "/tmp/shot.png"})
+        result = h.handle("export.screenshot", {"filepath": str(tmp_path / "shot.png")})
         assert result["resolution"] == [1920, 1080]
 
-    def test_export_data(self, handler):
+    def test_export_data(self, handler, tmp_path):
         h, pvs = handler
-        result = h.handle("export.data", {"name": "disk.ex2", "filepath": "/tmp/out.vtu"})
-        assert result["filepath"] == "/tmp/out.vtu"
+        result = h.handle("export.data", {"name": "disk.ex2", "filepath": str(tmp_path / "out.vtu")})
+        assert result["filepath"] == str(tmp_path / "out.vtu")
         pvs.SaveData.assert_called_once()
 
-    def test_export_animation(self, handler):
+    def test_export_animation(self, handler, tmp_path):
         h, pvs = handler
         result = h.handle(
             "export.animation",
-            {"filepath": "/tmp/anim.avi", "width": 800, "height": 600, "frame_rate": 30},
+            {"filepath": str(tmp_path / "anim.avi"), "width": 800, "height": 600, "frame_rate": 30},
         )
-        assert result["filepath"] == "/tmp/anim.avi"
+        assert result["filepath"] == str(tmp_path / "anim.avi")
         assert result["frame_rate"] == 30
         pvs.SaveAnimation.assert_called_once()
 
-    def test_export_animation_frame_window(self, handler):
+    def test_export_animation_frame_window(self, handler, tmp_path):
         h, pvs = handler
         result = h.handle(
             "export.animation",
-            {"filepath": "/tmp/anim.avi", "frame_start": 2, "frame_end": 5},
+            {"filepath": str(tmp_path / "anim.avi"), "frame_start": 2, "frame_end": 5},
         )
         assert result["frame_start"] == 2
         assert result["frame_end"] == 5
         pvs.SaveAnimation.assert_called_once_with(
-            "/tmp/anim.avi",
+            str(tmp_path / "anim.avi"),
             pvs.GetActiveViewOrCreate.return_value,
             ImageResolution=[1920, 1080],
             FrameRate=15,
@@ -956,3 +987,156 @@ class TestFiltersReportTheirCreatedName:
 
         assert result["filter"] == "Slice"
         assert result["name"] is None
+
+
+class TestRejectsWhatParaViewWouldSilentlyAccept:
+    @pytest.mark.parametrize(
+        ("command", "params", "message"),
+        [
+            ("display.color_by", {"array": "Nope"}, "not found in POINTS"),
+            ("display.color_by", {"array": "Density"}, "not found in POINTS"),
+            ("display.color_by", {"array": "Pressure", "component": 1}, "out of range"),
+            ("display.color_by", {"array": "Pressure", "component": -2}, "component must be"),
+            ("display.color_by", {"array": "Pressure", "association": "VERTICES"}, "POINTS or CELLS"),
+            ("filter.contour", {"array": "Nope", "values": [1.0]}, "Point arrays: Pressure, P, Velocity"),
+            ("filter.threshold", {"array": "Nope", "lower": 0, "upper": 1}, "not found"),
+            ("filter.threshold", {"array": "P", "lower": 2, "upper": 1}, "lower must be"),
+            ("filter.slice", {"normal": [0, 0, 0]}, "normal must not be"),
+            ("filter.clip", {"normal": [0, 0, 0]}, "normal must not be"),
+            ("filter.glyph", {"scale_array": "Nope"}, "not found"),
+        ],
+    )
+    def test_bad_arguments(self, handler, command, params, message):
+        h, pvs = handler
+        key = "input" if command.startswith("filter") else "name"
+        with pytest.raises(ValueError, match=message):
+            h.handle(command, {key: "disk.ex2", **params})
+        pvs.ColorBy.assert_not_called()
+        for constructor in (pvs.Contour, pvs.Threshold, pvs.Slice, pvs.Clip, pvs.Glyph):
+            constructor.assert_not_called()
+
+    @pytest.mark.parametrize("command", ["filter.contour", "filter.threshold"])
+    def test_cell_arrays_are_filtered_as_cell_data(self, handler, command):
+        h, pvs = handler
+        params = {"input": "disk.ex2", "array": "Density"}
+        params |= {"values": [1.0]} if command == "filter.contour" else {"lower": 0, "upper": 1}
+        assert h.handle(command, params)["association"] == "CELLS"
+
+    def test_unknown_representation(self, handler):
+        h, pvs = handler
+        display = pvs.GetDisplayProperties.return_value
+        display.GetProperty.return_value.GetAvailable.return_value = ["Surface", "Wireframe"]
+        with pytest.raises(ValueError, match="Available: Surface, Wireframe"):
+            h.handle("display.set_representation", {"name": "disk.ex2", "representation": "Solid"})
+
+    def test_calculator_expression_that_adds_no_array_is_removed(self, handler):
+        h, pvs = handler
+        existing = dict(pvs.GetSources.return_value)
+        calc = pvs.Calculator.return_value
+        calc.UpdatePipeline.side_effect = lambda: setattr(calc, "PointData", _arrays())
+
+        def register(**kwargs):
+            pvs.GetSources.return_value = {**existing, ("Calculator1", 2): calc}
+            return calc
+
+        pvs.Calculator.side_effect = register
+        # The result name matches an input array, which must not hide the failure.
+        with pytest.raises(ValueError, match="could not evaluate"):
+            h.handle("filter.calculator", {"input": "disk.ex2", "expression": "Nope*2", "result_name": "P"})
+        pvs.Delete.assert_called_once_with(calc)
+
+    def test_failed_filter_leaves_nothing_behind(self, handler):
+        h, pvs = handler
+        existing = dict(pvs.GetSources.return_value)
+        orphan = MagicMock()
+
+        def fails(**kwargs):
+            pvs.GetSources.return_value = {**existing, ("StreamTracer1", 2): orphan}
+            raise ValueError("SIDEWAYS is not a valid value")
+
+        pvs.StreamTracer.side_effect = fails
+        with pytest.raises(ValueError, match="SIDEWAYS"):
+            h.handle("filter.stream_tracer", {"input": "disk.ex2"})
+        pvs.Delete.assert_called_once_with(orphan)
+
+    def test_stream_tracer_needs_vectors(self, handler):
+        h, pvs = handler
+        source = next(iter(pvs.GetSources.return_value.values()))
+        source.PointData = _arrays(P=1)
+        source.CellData = _arrays()
+        with pytest.raises(ValueError, match="no 3-component vector array"):
+            h.handle("filter.stream_tracer", {"input": "disk.ex2"})
+        pvs.StreamTracer.assert_not_called()
+
+    def test_empty_result_is_flagged(self, handler):
+        h, pvs = handler
+        pvs.Slice.return_value.GetDataInformation.return_value.GetNumberOfPoints.return_value = 0
+        result = h.handle("filter.slice", {"input": "disk.ex2"})
+        assert result["data"]["points"] == 0
+        assert result["data"]["bounds"] is None
+        assert "no data" in result["warning"]
+
+    def test_source_with_consumers_is_not_deleted(self, handler):
+        h, pvs = handler
+        source = next(iter(pvs.GetSources.return_value.values()))
+        consumer = MagicMock()
+        consumer.ListProperties.return_value = ["Input"]
+        consumer.Input = source
+        del consumer.Input.Port
+        pvs.GetSources.return_value = {("disk.ex2", 1): source, ("Slice1", 2): consumer}
+        with pytest.raises(ValueError, match="feeds Slice1"):
+            h.handle("source.delete", {"name": "disk.ex2"})
+        pvs.Delete.assert_not_called()
+        assert h.handle("scene.list_sources", {})["sources"][1]["inputs"] == ["disk.ex2"]
+
+    def test_rename_to_a_taken_name(self, handler):
+        h, pvs = handler
+        source = next(iter(pvs.GetSources.return_value.values()))
+        pvs.GetSources.return_value = {("disk.ex2", 1): source, ("Slice1", 2): MagicMock()}
+        with pytest.raises(ValueError, match="already exists"):
+            h.handle("source.rename", {"name": "disk.ex2", "new_name": "Slice1"})
+        pvs.RenameSource.assert_not_called()
+
+    def test_properties_describe_the_data(self, handler):
+        h, _ = handler
+        summary = h.handle("source.get_properties", {"name": "disk.ex2"})["data"]
+        assert (summary["points"], summary["cells"], summary["type"]) == (8, 1, "vtkUnstructuredGrid")
+        assert summary["point_arrays"][0] == {"name": "Pressure", "components": 1, "range": [0.0, 1.0]}
+        assert summary["point_arrays"][2]["magnitude_range"] == [0.0, 1.0]
+        assert [entry["name"] for entry in summary["cell_arrays"]] == ["Pressure", "Density"]
+        assert summary["timesteps"] == [0.0, 1.0]
+
+    @pytest.mark.parametrize(
+        ("command", "params", "writer"),
+        [
+            ("export.screenshot", {}, "SaveScreenshot"),
+            ("export.data", {"name": "disk.ex2"}, "SaveData"),
+        ],
+    )
+    def test_export_that_writes_nothing_fails(self, handler, tmp_path, command, params, writer):
+        h, pvs = handler
+        getattr(pvs, writer).side_effect = None
+        getattr(pvs, writer).return_value = None
+        with pytest.raises(RuntimeError, match="did not write"):
+            h.handle(command, {**params, "filepath": str(tmp_path / "out.xyz")})
+
+    def test_export_without_a_writer(self, handler, tmp_path):
+        h, pvs = handler
+        pvs.SaveData.side_effect = AttributeError("'NoneType' object has no attribute 'UnRegister'")
+        with pytest.raises(RuntimeError, match="cannot write"):
+            h.handle("export.data", {"name": "disk.ex2", "filepath": str(tmp_path / "out.xyz")})
+
+    @pytest.mark.parametrize(
+        ("command", "params"),
+        [("export.screenshot", {}), ("export.data", {"name": "disk.ex2"}), ("export.animation", {})],
+    )
+    def test_export_to_a_missing_folder(self, handler, tmp_path, command, params):
+        h, _ = handler
+        with pytest.raises(ValueError, match="does not exist"):
+            h.handle(command, {**params, "filepath": str(tmp_path / "missing" / "out.png")})
+
+    def test_failed_animation(self, handler, tmp_path):
+        h, pvs = handler
+        pvs.SaveAnimation.return_value = False
+        with pytest.raises(RuntimeError, match="did not write"):
+            h.handle("export.animation", {"filepath": str(tmp_path / "out.nope")})

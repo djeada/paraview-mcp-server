@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -225,6 +227,10 @@ def main(argv: list[str] | None = None) -> int:
     server_proc: subprocess.Popen[bytes] | None = None
     bridge_proc: subprocess.Popen[bytes] | None = None
     gui_proc: subprocess.Popen[bytes] | None = None
+
+    # SIGTERM would otherwise end the launcher without running the cleanup below.
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
 
     try:
         _ensure_port_available("127.0.0.1", args.server_port, name="pvserver")

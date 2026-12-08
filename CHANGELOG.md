@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Found by calling the tools with wrong arguments against ParaView 6.0.1.
+
+### Fixed
+- `display.color_by` with a component past the end of the array no longer crashes ParaView: it used to report
+  success and segfault at the next render.
+- Calls that reported success while doing nothing now fail and say what is available: unknown arrays or
+  representations, Calculator expressions ParaView cannot evaluate, a zero plane normal, a reversed threshold range,
+  streamlines without a vector field, and screenshots, data or animations that were not written.
+- Contour, threshold and glyph scaling use cell data when the array is cell data, instead of assuming point data,
+  which gave different results.
+- A filter that fails while being configured no longer stays in the pipeline.
+- Deleting a source that feeds other filters, and renaming a source to a name already in use, are refused.
+- Replies over 64 KiB, such as long script output, no longer fail.
+- A command that changes the session is no longer sent a second time when its reply is lost.
+- `paraview_session_stop` stops pvserver, the GUI and the bridge, not only the launcher, and the launcher cleans up
+  on `SIGTERM`.
+
+### Added
+- `paraview_source_get_properties` and `paraview_source_open_file` report `data`: type, counts, bounds, arrays with
+  their ranges and time steps. Filters report the size of their output and warn when it is empty, and
+  `paraview_scene_list_sources` lists each source's inputs.
+
+### Changed
+- `paraview_filter_stream_tracer` without `max_length` uses ParaView's own length for the data instead of `1.0`.
+
 ## [0.2.0] — 2026-09-22
 
 ### Fixed (dependencies)

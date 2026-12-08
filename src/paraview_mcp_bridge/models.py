@@ -199,6 +199,14 @@ class DisplayColorByParams(BridgeParams):
     strings = ("name", "array", "association")
     ints = ("component",)
 
+    @classmethod
+    def _validate(cls, values: dict[str, Any]) -> None:
+        values["association"] = values["association"].upper()
+        if values["association"] not in ("POINTS", "CELLS"):
+            raise BridgeValidationError("association must be POINTS or CELLS")
+        if values["component"] < -1:
+            raise BridgeValidationError("component must be -1 (magnitude) or a component index")
+
 
 class DisplaySetRepresentationParams(BridgeParams):
     required = ("name", "representation")
@@ -261,6 +269,11 @@ class FilterSliceParams(BridgeParams):
     strings = ("input",)
     vec3s = ("origin", "normal")
 
+    @classmethod
+    def _validate(cls, values: dict[str, Any]) -> None:
+        if "normal" in values and not any(values["normal"]):
+            raise BridgeValidationError("normal must not be [0, 0, 0]")
+
 
 class FilterClipParams(FilterSliceParams):
     pass
@@ -276,6 +289,11 @@ class FilterThresholdParams(BridgeParams):
     required = ("input", "array", "lower", "upper")
     strings = ("input", "array")
     floats = ("lower", "upper")
+
+    @classmethod
+    def _validate(cls, values: dict[str, Any]) -> None:
+        if values["lower"] > values["upper"]:
+            raise BridgeValidationError("lower must be less than or equal to upper")
 
 
 class FilterCalculatorParams(BridgeParams):
